@@ -1,0 +1,33 @@
+plugins { id "com.android.application" }
+
+android {
+    namespace "com.muraterdm.nobettakvimi"
+    compileSdk 35
+    defaultConfig {
+        applicationId "com.muraterdm.nobettakvimi"
+        minSdk 24
+        targetSdk 34   // 35 kenardan kenara ekranı zorunlu kılar; 34 ile durum çubuğu düzeni korunur
+        // Her GitHub derlemesinde artar, böylece yeni APK eskisinin üstüne kurulur
+        versionCode Integer.parseInt(System.getenv("GITHUB_RUN_NUMBER") ?: "1")
+        versionName "1." + (System.getenv("GITHUB_RUN_NUMBER") ?: "0")
+    }
+    signingConfigs {
+        // Sabit imza: güncellemeler eski kurulumun üstüne yüklenir, veriler (anahtar, listeler) kaybolmaz
+        release {
+            storeFile file("../nobet-takvimi.keystore")
+            storePassword "nobettakvimi"
+            keyAlias "nobet"
+            keyPassword "nobettakvimi"
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

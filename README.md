@@ -13,6 +13,7 @@ Canlı adres (GitHub Pages açıldıysa): https://muraterdm.github.io/C-backend/
 Uygulama bir PWA'dır: telefona yüklenince ana ekranda simgesiyle açılır, tam ekran çalışır, internet yokken de takvimi gösterir
 (fotoğraf okuma için internet gerekir).
 
+- **Android uygulaması (önerilen):** [nobet-takvimi.apk](https://github.com/muraterdm/C-backend/releases/download/nobet-takvimi-apk/nobet-takvimi.apk) indir ve kur – nöbetleri tek dokunuşla telefon takvimine yazar. Ayrıntı: [`nobet-android/`](nobet-android/README.md)
 - **Android (Chrome):** sayfayı aç → üstte çıkan **Yükle** düğmesine dokun (ya da ⋮ menü → **Uygulamayı yükle**).
 - **iPhone (Safari):** sayfayı aç → **Paylaş** → **Ana Ekrana Ekle**.
 
@@ -24,7 +25,7 @@ Uygulama bir PWA'dır: telefona yüklenince ana ekranda simgesiyle açılır, ta
 3. "Okunan metin" kutusunda sonucu kontrol et; hata varsa düzeltip **Metni yeniden tara**'ya bas.
 4. Her ayın listesi bir kez kaydedilir ve herkes için ortaktır: isim değiştirince aynı listelerden o kişinin günleri anında gösterilir.
    Ay okları ile geçmiş aylara bakabilirsin.
-5. **Takvime ekle** ile açık olan ayın nöbetlerini telefon takvimine ekle: iPhone'da "iPhone Takvimi'ne ekle" → **Tümünü Ekle**; Android'de "Tümünü takvim dosyası olarak indir" → indirilen dosyayı aç → Takvim uygulaması; ya da "Tek tek ekle" listesinden her nöbeti telefonun takvim uygulamasında açıp kaydet.
+5. **Takvime ekle** ile açık olan ayın nöbetlerini telefon takvimine ekle: iPhone'da "iPhone Takvimi'ne ekle" → **Tümünü Ekle**; Android uygulamasında "Telefon takvimine ekle" (hepsi bir kerede); Android tarayıcıda "Sıradaki nöbeti Google Takvim'e ekle" ya da Samsung Takvim için dosya olarak indir.
 
 ## İlk kurulum (her telefonda bir kez): ücretsiz API anahtarı
 

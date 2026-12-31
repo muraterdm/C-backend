@@ -1,0 +1,42 @@
+# Nöbet Takvimi Android uygulamasının APK'sını GitHub üzerinde derler ve sabit bir indirme bağlantısına koyar:
+# https://github.com/muraterdm/C-backend/releases/download/nobet-takvimi-apk/nobet-takvimi.apk
+name: Nöbet Takvimi – Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "nobet-android/**"
+      - ".github/workflows/nobet-takvimi-android.yml"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # APK'yı sürüm (release) olarak yayınlamak için
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+      # Android SDK GitHub'ın ubuntu sunucularında hazır kurulu (ANDROID_HOME)
+      - name: APK derle
+        working-directory: nobet-android
+        run: gradle assembleRelease --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nobet-takvimi-apk
+          path: nobet-android/app/build/outputs/apk/release/*.apk
+      - name: APK'yı sabit indirme bağlantısına koy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp nobet-android/app/build/outputs/apk/release/*.apk nobet-takvimi.apk
+          gh release view nobet-takvimi-apk >/dev/null 2>&1 || \
+            gh release create nobet-takvimi-apk --target "$GITHUB_SHA" --title "Nöbet Takvimi – Android uygulaması" \
+              --notes "Telefondan indir: nobet-takvimi.apk dosyasına dokun, açınca Yükle de (bilinmeyen kaynaklara izin ver). Her derlemede güncellenir."
+          gh release upload nobet-takvimi-apk nobet-takvimi.apk --clobber

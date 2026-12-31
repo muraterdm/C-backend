@@ -150,6 +150,14 @@
     </div>
     <div id="exportPanel" class="export" hidden>
       <p id="exportTitle" class="status" style="margin-top:0"></p>
+      <div id="expNativeBox" hidden>
+        <label class="status" for="expCal" style="display:block;margin:0 0 4px">Hangi takvime?</label>
+        <select id="expCal" style="width:100%;margin-bottom:8px"></select>
+        <div class="row">
+          <button type="button" id="expNative">Telefon takvimine ekle</button>
+          <button type="button" id="expOpenCal" class="ghost" hidden>Takvimi aç</button>
+        </div>
+      </div>
       <div class="row">
         <button type="button" id="expApple">iPhone Takvimi'ne ekle</button>
         <button type="button" id="expNext">Sıradaki nöbeti Google Takvim'e ekle</button>
@@ -844,6 +852,7 @@ Ay başlıkta yazıyorsa onu kullan; yıl yazmıyorsa listenin bugüne (${t.getD
   const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent)
     || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
   const isAndroid = /android/i.test(navigator.userAgent);
+  const APK_URL = "https://github.com/muraterdm/C-backend/releases/download/nobet-takvimi-apk/nobet-takvimi.apk";
   const isStandalone = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone;
   const ymd = d => `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`;
   const nextDay = k => { const d = new Date(k + "T00:00:00"); d.setDate(d.getDate() + 1); return ymd(d); };
@@ -873,6 +882,57 @@ Ay başlıkta yazıyorsa onu kullan; yıl yazmıyorsa listenin bugüne (${t.getD
             "METHOD:PUBLISH", `X-WR-CALNAME:${name} nöbetleri`, ...body, "END:VCALENDAR"].join("\r\n") + "\r\n";
   }
 
+  // ----- Android uygulaması içindeyken: telefonun takvimine doğrudan yazma -----
+  const nativeApp = window.NobetAndroid || null;
+  const CAL_KEY = "nobet-takvimi-cal";
+  const nativeCbs = {};
+  let nativeSeq = 0;
+  window.__nobetAndroidCb = (id, json) => { const f = nativeCbs[id]; delete nativeCbs[id]; if (f) f(JSON.parse(json)); };
+  const nativeCall = (method, ...args) => new Promise(resolve => {
+    const id = "c" + (++nativeSeq);
+    nativeCbs[id] = resolve;
+    nativeApp[method](...args, id);
+  });
+
+  async function fillCalendars() {
+    const sel = $("expCal");
+    sel.innerHTML = "<option>Takvimler yükleniyor…</option>";
+    $("expNative").disabled = true;
+    const r = await nativeCall("calendars");
+    if (r.error) { sel.innerHTML = ""; $("expHint").textContent = r.error; return; }
+    const cals = r.calendars || [];
+    if (!cals.length) { sel.innerHTML = ""; $("expHint").textContent = "Telefonda yazılabilir takvim bulunamadı."; return; }
+    const saved = localStorage.getItem(CAL_KEY);
+    const pick = cals.find(c => String(c.id) === saved)
+      || cals.find(c => c.primary && /@gmail\.com$/i.test(c.account || ""))
+      || cals.find(c => c.primary) || cals[0];
+    sel.innerHTML = cals.map(c => `<option value="${c.id}"${c === pick ? " selected" : ""}>${esc(c.name || "Takvim")}`
+      + `${c.account && c.account !== c.name ? " – " + esc(c.account) : ""}${c.visible ? "" : " (gizli)"}</option>`).join("");
+    sel.onchange = () => localStorage.setItem(CAL_KEY, sel.value);
+    $("expNative").disabled = false;
+  }
+
+  async function exportNative(events) {
+    const btn = $("expNative");
+    btn.disabled = true;
+    const first = ymKey(view.y, view.m) + "-01";
+    const next = view.m === 11 ? `${view.y + 1}-01-01` : ymKey(view.y, view.m + 1) + "-01";
+    localStorage.setItem(CAL_KEY, $("expCal").value);
+    const r = await nativeCall("addEvents", JSON.stringify({
+      calendarId: Number($("expCal").value), name: currentName(), from: first, to: next,
+      events: events.map(e => ({ date: e.date, title: e.title }))
+    }));
+    btn.disabled = false;
+    if (r.error) { $("expHint").textContent = r.error; return; }
+    const parts = [];
+    if (r.added) parts.push(`${r.added} etkinlik eklendi`);
+    if (r.kept) parts.push(`${r.kept} zaten vardı`);
+    if (r.removed) parts.push(`${r.removed} eski/tekrarlanan etkinlik silindi`);
+    $("expHint").innerHTML = "✓ " + (parts.join(", ") || "Değişiklik yok") + ". Takvim uygulamanda görebilirsin.";
+    $("expOpenCal").hidden = false;
+    $("expOpenCal").onclick = () => nativeApp.openCalendar(events[0].date);
+  }
+
   function exportIcs() {
     const name = currentName();
     const panel = $("exportPanel");
@@ -881,22 +941,33 @@ Ay başlıkta yazıyorsa onu kullan; yıl yazmıyorsa listenin bugüne (${t.getD
     const events = monthEvents();
     if (!events.length) { alert(`${MONTHS[view.m]} ${view.y} ayında ${name} için nöbet yok.`); return; }
     $("exportTitle").textContent = `${name} – ${MONTHS[view.m]} ${view.y}: ${events.length} etkinlik eklenecek (tüm gün).`;
+    $("expNativeBox").hidden = !nativeApp;
     $("expApple").hidden = !isIOS;
-    $("expNext").hidden = !isAndroid;
-    $("expAndroid").hidden = !isAndroid;
+    $("expNext").hidden = !isAndroid || !!nativeApp;
+    $("expAndroid").hidden = !isAndroid || !!nativeApp;
     $("expShare").hidden = isAndroid;     // Android'de takvim dosyası paylaşılamıyor, indirme düğmesi var
     $("expHint").innerHTML = isIOS
       ? (isStandalone()
           ? "Açılan ekranda <b>Tümünü Ekle</b>'ye bas. Ekran boş kalırsa uygulamayı kapatıp aynı adresi <b>Safari</b>'de aç ve orada dene."
           : "Açılan ekranda <b>Tümünü Ekle</b>'ye bas ve takvimi seç.")
+      : nativeApp
+        ? "Takvimi seç ve <b>Telefon takvimine ekle</b>'ye dokun; ayın bütün nöbetleri bir kerede eklenir. "
+          + "Liste değişirse tekrar dokunman yeterli: eskiler güncellenir, aynı nöbet iki kez eklenmez."
       : isAndroid
-        ? "<b>Sıradaki nöbeti ekle</b>'ye dokun → açılan Google Takvim sayfasında <b>Kaydet</b>'e bas → geri gelip bir sonrakine geç. "
+        ? "<b>En kolayı:</b> <a href=\"" + APK_URL + "\">Android uygulamasını indir</a> – nöbetleri tek dokunuşla telefon takvimine ekler.<br>"
+          + "<b>Sıradaki nöbeti ekle</b>'ye dokun → açılan Google Takvim sayfasında <b>Kaydet</b>'e bas → geri gelip bir sonrakine geç. "
           + "Google hesabının takvimine eklenir, telefonundaki takvim (Samsung Takvim dahil) Google hesabını gösteriyorsa orada da görünür.<br>"
           + "<b>Samsung Takvim</b> kullanıyorsan tümünü bir kerede de ekleyebilirsin: <i>Dosya olarak indir</i> → <i>Dosyalarım → İndirilenler</i>'de "
           + "dosyaya dokun → <b>Takvim</b>'i seç → <b>Kaydet</b>. (Google Takvim uygulaması bu dosyayı açamaz.)"
         : "“Dosyayı paylaş / kaydet” ile Takvim uygulamasını seç ya da indirilen dosyayı aç; açılmazsa aşağıdaki Google Takvim bağlantılarını kullan.";
     $("expOneTitle").textContent = isAndroid ? "Nöbet listesi (dokunarak tek tek de ekleyebilirsin)" : "Google Takvim'e tek tek ekle";
-    $("expOneBox").open = isAndroid;
+    $("expOneBox").open = isAndroid && !nativeApp;
+    $("expOneBox").hidden = !!nativeApp;
+    if (nativeApp) {
+      $("expOpenCal").hidden = true;
+      $("expNative").onclick = () => exportNative(events);
+      fillCalendars();
+    }
     const links = events.map(e => "https://calendar.google.com/calendar/render?action=TEMPLATE"
       + "&text=" + encodeURIComponent(e.title)
       + "&dates=" + e.date.replace(/-/g, "") + "/" + nextDay(e.date)
