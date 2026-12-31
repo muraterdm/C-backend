@@ -750,46 +750,83 @@ Ay başlıkta yazıyorsa onu kullan; yıl yazmıyorsa listenin bugüne (${t.getD
         ] }],
         generationConfig: { responseMimeType: "application/json", responseSchema: GEMINI_SCHEMA, temperature: 0 }
       });
-      let out = null, lastErr = "";
+      let out = null;
+      const errs = [];   // her modelin neden başarısız olduğu: {model, kind, text}
+      const sleep = ms => new Promise(r => setTimeout(r, ms));
       for (const { id: model, timeout } of GEMINI_MODELS) {
-        if (run !== readRun) return;
-        current = model;
-        tick();
-        const ctrl = new AbortController();
-        const kill = setTimeout(() => ctrl.abort(), timeout * 1000);
-        let res, j;
-        try {
-          res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-            method: "POST",
-            headers: { "content-type": "application/json", "x-goog-api-key": key },
-            body,
-            signal: ctrl.signal
-          });
-          j = await res.json().catch(() => ({}));
-        } catch (err) {
-          clearTimeout(kill);
-          if (err && err.name === "AbortError") { lastErr = `${model} ${timeout} sn içinde yanıt vermedi`; continue; }
-          throw new Error("İnternet bağlantısı kurulamadı. Bağlantını kontrol edip tekrar dene.");
-        }
-        clearTimeout(kill);
-        if (res.ok) {
-          const cand = j.candidates?.[0];
-          const text = (cand?.content?.parts || []).filter(p => p.text && !p.thought).map(p => p.text).join("");
-          if (cand && cand.finishReason !== "MAX_TOKENS" && text) {
-            try { out = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, "")); break; }
-            catch (_) { lastErr = "Gemini yanıtı okunamadı"; continue; }
+        for (let attempt = 0; attempt < 2 && !out; attempt++) {
+          if (run !== readRun) return;
+          current = model;
+          tick();
+          const ctrl = new AbortController();
+          const kill = setTimeout(() => ctrl.abort(), timeout * 1000);
+          let res, j;
+          try {
+            res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+              method: "POST",
+              headers: { "content-type": "application/json", "x-goog-api-key": key },
+              body,
+              signal: ctrl.signal
+            });
+            j = await res.json().catch(() => ({}));
+          } catch (err) {
+            clearTimeout(kill);
+            if (err && err.name === "AbortError") { errs.push({ model, kind: "timeout", text: `${timeout} sn içinde yanıt vermedi` }); break; }
+            throw new Error("İnternet bağlantısı kurulamadı. Bağlantını kontrol edip tekrar dene.");
           }
-          lastErr = j.promptFeedback?.blockReason ? `Gemini fotoğrafı işlemedi (${j.promptFeedback.blockReason})` : "Gemini boş yanıt döndürdü";
-          continue;
+          clearTimeout(kill);
+          if (res.ok) {
+            const cand = j.candidates?.[0];
+            const text = (cand?.content?.parts || []).filter(p => p.text && !p.thought).map(p => p.text).join("");
+            if (cand && cand.finishReason !== "MAX_TOKENS" && text) {
+              try { out = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, "")); break; }
+              catch (_) { errs.push({ model, kind: "other", text: "yanıt okunamadı" }); break; }
+            }
+            errs.push({ model, kind: "other", text: j.promptFeedback?.blockReason ? `fotoğrafı işlemedi (${j.promptFeedback.blockReason})` : "boş yanıt" });
+            break;
+          }
+          const msg = j?.error?.message || res.statusText;
+          const raw = JSON.stringify(j?.error || {});
+          if (res.status === 400 && /api key|API_KEY/i.test(msg)) throw new Error("API anahtarı geçersiz. Ayarlardan kontrol et.");
+          if (res.status === 403 && /api key|API_KEY|permission/i.test(msg)) throw new Error("API anahtarı reddedildi: " + msg);
+          if (res.status === 429) {
+            if (/limit: ?0\b/.test(raw)) { errs.push({ model, kind: "none", text: "ücretsiz hakkı yok" }); break; }
+            if (/PerDay/i.test(raw)) { errs.push({ model, kind: "day", text: "bugünkü ücretsiz hakkı doldu" }); break; }
+            // dakikalık sınır: Google'ın söylediği kadar (en çok 60 sn) bekleyip aynı modeli bir kez daha dene
+            const delay = Math.min(60, Math.ceil(parseFloat((raw.match(/"retryDelay":"([\d.]+)s"/) || [])[1] || "20")));
+            if (attempt === 0) {
+              for (let left = delay; left > 0; left--) {
+                if (run !== readRun) return;
+                current = `${model}: dakikalık sınır, ${left} sn sonra tekrar denenecek`;
+                tick();
+                await sleep(1000);
+              }
+              continue;
+            }
+            errs.push({ model, kind: "minute", text: "dakikalık sınır" });
+            break;
+          }
+          if (res.status >= 500) {
+            if (attempt === 0) { current = `${model}: Google yoğun, tekrar deneniyor`; tick(); await sleep(4000); continue; }
+            errs.push({ model, kind: "busy", text: "Google yoğun" });
+            break;
+          }
+          errs.push({ model, kind: res.status === 404 ? "none" : "other", text: res.status === 404 ? "model yok" : `${res.status}: ${msg}`.slice(0, 120) });
+          break;
         }
-        const msg = j?.error?.message || res.statusText;
-        if (res.status === 400 && /api key|API_KEY/i.test(msg)) throw new Error("API anahtarı geçersiz. Ayarlardan kontrol et.");
-        if (res.status === 403 && /api key|API_KEY|permission/i.test(msg)) throw new Error("API anahtarı reddedildi: " + msg);
-        // 404: model yok, 429: kota, 5xx: yoğunluk, diğer 4xx: bu model desteklemiyor → sıradakini dene
-        lastErr = res.status === 429 ? "Ücretsiz kullanım sınırı doldu, biraz bekleyip tekrar dene" : `${model}: ${msg}`;
+        if (out) break;
       }
       if (run !== readRun) return;
-      if (!out) throw new Error(lastErr || "Fotoğraf okunamadı.");
+      if (!out) {
+        const kinds = new Set(errs.map(e => e.kind));
+        const detail = " Ayrıntı: " + errs.map(e => `${e.model.replace("gemini-", "")} – ${e.text}`).join("; ") + ".";
+        let head = "Fotoğraf okunamadı.";
+        if (kinds.has("day") && ![...kinds].some(k => k === "minute" || k === "busy" || k === "timeout" || k === "other"))
+          head = "Bu anahtarın bugünkü ücretsiz okuma hakkı doldu. Hak her gün Türkiye saatiyle 11:00 civarında yenilenir; o zaman tekrar dene.";
+        else if (kinds.has("minute")) head = "Ücretsiz dakikalık sınır doldu. 1–2 dakika bekleyip tekrar dene.";
+        else if (kinds.has("busy") || kinds.has("timeout")) head = "Google şu an yoğun ya da yanıt vermiyor. Birkaç dakika sonra tekrar dene.";
+        throw new Error(head + detail);
+      }
       clearInterval(timer);
       saveRoster(rosterToText(out).text);
       $("status").textContent += ` Okunan listeyi aşağıdan kontrol edebilirsin. (${Math.round((Date.now() - started) / 1000)} sn, ${current})`;
