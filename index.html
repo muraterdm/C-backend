@@ -662,8 +662,8 @@
 Listedeki her günü oku:
 - day: gün numarası (daire içine alınmış olabilir, o günler hafta sonu/tatil işaretidir).
 - nobet: o günün ana nöbet sütunundaki isimler (genelde "İsim - İsim" şeklinde iki kişi).
-- ameliyathane: varsa "Ameliyathane" (veya benzeri ikinci) sütunundaki isimler; boş, "—" veya çizgi ise boş liste.
-Kağıdın kenarındaki kişi başı toplam/özet tablolarını gün olarak alma.
+- ameliyathane: varsa "Ameliyathane" / "Ameliyat" (veya benzeri ikinci) sütunundaki isimler; boş, "—" veya çizgi ise boş liste.
+"Fazla mesai" gibi başka sütunları ve kağıdın kenarındaki kişi başı toplam/özet tablolarını gün olarak alma.
 Bu ekipte bilinen isimler: ${team.join(", ")}. El yazısında harfler karışabilir (ör. "Tubo", "Pubo" aslında "Tuba" olabilir);
 her ismi mümkünse bu listedeki birine eşleştir ve aynen o yazımla yaz. Listede olmayan yeni biri varsa okuduğun gibi, ilk harfi büyük yaz.
 totals: kağıdın kenarında kişi başı toplam/özet tablosu varsa her kişi için yazan sayıyı ver (yoksa boş liste).
@@ -677,8 +677,16 @@ Ay başlıkta yazıyorsa onu kullan; yıl yazmıyorsa listenin bugüne (${t.getD
 
   // ----- Google Gemini (ücretsiz katman) -----
   // Model adları zamanla değiştiği için sırayla dene; bulunamayan modelde bir sonrakine geç
-  // Önce el yazısında daha iyi olan Pro; ücretsiz sınırı dolarsa ya da yoksa Flash
-  const GEMINI_MODELS = ["gemini-pro-latest", "gemini-2.5-pro", "gemini-flash-latest", "gemini-2.5-flash", "gemini-2.0-flash"];
+  // Ücretsiz katmanda hızlı ve güvenilir yanıt veren Flash modelleri önce; Pro ücretsiz katmanda çok yavaş
+  // kalabildiği için en sonda. Her deneme bir süre sınırıyla yapılır, dolunca sıradaki modele geçilir.
+  const GEMINI_MODELS = [
+    { id: "gemini-flash-latest", timeout: 90 },
+    { id: "gemini-2.5-flash", timeout: 90 },
+    { id: "gemini-flash-lite-latest", timeout: 60 },
+    { id: "gemini-2.0-flash", timeout: 60 },
+    { id: "gemini-pro-latest", timeout: 120 }
+  ];
+  let readRun = 0;   // yeni fotoğraf seçilince eski okuma sonucu yok sayılsın
   const GEMINI_SCHEMA = {
     type: "OBJECT",
     properties: {
@@ -713,8 +721,17 @@ Ay başlıkta yazıyorsa onu kullan; yıl yazmıyorsa listenin bugüne (${t.getD
   };
 
   async function runGemini(file, key) {
+    const run = ++readRun;
     $("progressWrap").style.display = "none";
-    $("status").textContent = "Fotoğraf Gemini ile okunuyor… (yaklaşık 20 saniye – 1,5 dakika)";
+    const started = Date.now();
+    let current = "";
+    const tick = () => {
+      if (run !== readRun) return;
+      const sec = Math.round((Date.now() - started) / 1000);
+      $("status").textContent = `Fotoğraf Gemini ile okunuyor… ${sec} sn${current ? " (" + current + ")" : ""}`;
+    };
+    tick();
+    const timer = setInterval(tick, 1000);
     try {
       const data = await toJpegBase64(file);
       const body = JSON.stringify({
@@ -725,33 +742,53 @@ Ay başlıkta yazıyorsa onu kullan; yıl yazmıyorsa listenin bugüne (${t.getD
         generationConfig: { responseMimeType: "application/json", responseSchema: GEMINI_SCHEMA, temperature: 0 }
       });
       let out = null, lastErr = "";
-      for (const model of GEMINI_MODELS) {
-        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-          method: "POST",
-          headers: { "content-type": "application/json", "x-goog-api-key": key },
-          body
-        });
-        const j = await res.json().catch(() => ({}));
-        if (res.ok) { out = j; break; }
+      for (const { id: model, timeout } of GEMINI_MODELS) {
+        if (run !== readRun) return;
+        current = model;
+        tick();
+        const ctrl = new AbortController();
+        const kill = setTimeout(() => ctrl.abort(), timeout * 1000);
+        let res, j;
+        try {
+          res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-goog-api-key": key },
+            body,
+            signal: ctrl.signal
+          });
+          j = await res.json().catch(() => ({}));
+        } catch (err) {
+          clearTimeout(kill);
+          if (err && err.name === "AbortError") { lastErr = `${model} ${timeout} sn içinde yanıt vermedi`; continue; }
+          throw new Error("İnternet bağlantısı kurulamadı. Bağlantını kontrol edip tekrar dene.");
+        }
+        clearTimeout(kill);
+        if (res.ok) {
+          const cand = j.candidates?.[0];
+          const text = (cand?.content?.parts || []).filter(p => p.text && !p.thought).map(p => p.text).join("");
+          if (cand && cand.finishReason !== "MAX_TOKENS" && text) {
+            try { out = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, "")); break; }
+            catch (_) { lastErr = "Gemini yanıtı okunamadı"; continue; }
+          }
+          lastErr = j.promptFeedback?.blockReason ? `Gemini fotoğrafı işlemedi (${j.promptFeedback.blockReason})` : "Gemini boş yanıt döndürdü";
+          continue;
+        }
         const msg = j?.error?.message || res.statusText;
-        if (res.status === 404) { lastErr = msg; continue; }               // model yok → sıradakini dene
-        if ((res.status === 429 || res.status === 403) && model !== GEMINI_MODELS[GEMINI_MODELS.length - 1]
-            && !/api key/i.test(msg)) { lastErr = msg; continue; }        // bu modelin ücretsiz sınırı yok/doldu → sıradaki
-        if (res.status === 400 && /api key/i.test(msg)) throw new Error("API anahtarı geçersiz. Ayarlardan kontrol et.");
-        if (res.status === 403) throw new Error("Anahtarın bu servise izni yok: " + msg);
-        if (res.status === 429) throw new Error("Ücretsiz kullanım sınırı doldu. Birkaç dakika (ya da yarın) sonra tekrar dene.");
-        throw new Error(`${res.status}: ${msg}`);
+        if (res.status === 400 && /api key|API_KEY/i.test(msg)) throw new Error("API anahtarı geçersiz. Ayarlardan kontrol et.");
+        if (res.status === 403 && /api key|API_KEY|permission/i.test(msg)) throw new Error("API anahtarı reddedildi: " + msg);
+        // 404: model yok, 429: kota, 5xx: yoğunluk, diğer 4xx: bu model desteklemiyor → sıradakini dene
+        lastErr = res.status === 429 ? "Ücretsiz kullanım sınırı doldu, biraz bekleyip tekrar dene" : `${model}: ${msg}`;
       }
-      if (!out) throw new Error("Uygun Gemini modeli bulunamadı. " + lastErr);
-      const cand = out.candidates?.[0];
-      if (!cand) throw new Error("Gemini yanıt vermedi" + (out.promptFeedback?.blockReason ? ` (${out.promptFeedback.blockReason})` : "") + ". Tekrar dene.");
-      if (cand.finishReason === "MAX_TOKENS") throw new Error("Yanıt yarıda kesildi, tekrar dene.");
-      const text = (cand.content?.parts || []).filter(p => p.text && !p.thought).map(p => p.text).join("");
-      saveRoster(rosterToText(JSON.parse(text)).text);
-      $("status").textContent += " Okunan listeyi aşağıdan kontrol edebilirsin.";
+      if (run !== readRun) return;
+      if (!out) throw new Error(lastErr || "Fotoğraf okunamadı.");
+      clearInterval(timer);
+      saveRoster(rosterToText(out).text);
+      $("status").textContent += ` Okunan listeyi aşağıdan kontrol edebilirsin. (${Math.round((Date.now() - started) / 1000)} sn, ${current})`;
     } catch (err) {
       console.error(err);
-      $("status").textContent = "Gemini ile okuma başarısız: " + (err.message || err);
+      if (run === readRun) $("status").textContent = "Gemini ile okuma başarısız: " + (err.message || err);
+    } finally {
+      clearInterval(timer);
     }
   }
 
