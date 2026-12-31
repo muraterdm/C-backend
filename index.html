@@ -152,7 +152,8 @@
       <p id="exportTitle" class="status" style="margin-top:0"></p>
       <div class="row">
         <button type="button" id="expApple">iPhone Takvimi'ne ekle</button>
-        <button type="button" id="expAndroid">Tümünü takvim dosyası olarak indir</button>
+        <button type="button" id="expNext">Sıradaki nöbeti Google Takvim'e ekle</button>
+        <button type="button" id="expAndroid" class="ghost">Dosya olarak indir (Samsung Takvim)</button>
         <button type="button" id="expShare" class="ghost">Dosyayı paylaş / kaydet</button>
       </div>
       <p class="status" id="expHint"></p>
@@ -881,6 +882,7 @@ Ay başlıkta yazıyorsa onu kullan; yıl yazmıyorsa listenin bugüne (${t.getD
     if (!events.length) { alert(`${MONTHS[view.m]} ${view.y} ayında ${name} için nöbet yok.`); return; }
     $("exportTitle").textContent = `${name} – ${MONTHS[view.m]} ${view.y}: ${events.length} etkinlik eklenecek (tüm gün).`;
     $("expApple").hidden = !isIOS;
+    $("expNext").hidden = !isAndroid;
     $("expAndroid").hidden = !isAndroid;
     $("expShare").hidden = isAndroid;     // Android'de takvim dosyası paylaşılamıyor, indirme düğmesi var
     $("expHint").innerHTML = isIOS
@@ -888,30 +890,36 @@ Ay başlıkta yazıyorsa onu kullan; yıl yazmıyorsa listenin bugüne (${t.getD
           ? "Açılan ekranda <b>Tümünü Ekle</b>'ye bas. Ekran boş kalırsa uygulamayı kapatıp aynı adresi <b>Safari</b>'de aç ve orada dene."
           : "Açılan ekranda <b>Tümünü Ekle</b>'ye bas ve takvimi seç.")
       : isAndroid
-        ? "İndirme bitince bildirimdeki (ya da İndirilenler'deki) dosyaya dokun ve <b>Takvim</b> uygulamasını seç "
-          + "(Samsung Takvim, Google Takvim…), sonra <b>Kaydet / İçe aktar</b>. Dosya açılmazsa aşağıdan nöbetleri tek tek ekle."
+        ? "<b>Sıradaki nöbeti ekle</b>'ye dokun → açılan Google Takvim sayfasında <b>Kaydet</b>'e bas → geri gelip bir sonrakine geç. "
+          + "Google hesabının takvimine eklenir, telefonundaki takvim (Samsung Takvim dahil) Google hesabını gösteriyorsa orada da görünür.<br>"
+          + "<b>Samsung Takvim</b> kullanıyorsan tümünü bir kerede de ekleyebilirsin: <i>Dosya olarak indir</i> → <i>Dosyalarım → İndirilenler</i>'de "
+          + "dosyaya dokun → <b>Takvim</b>'i seç → <b>Kaydet</b>. (Google Takvim uygulaması bu dosyayı açamaz.)"
         : "“Dosyayı paylaş / kaydet” ile Takvim uygulamasını seç ya da indirilen dosyayı aç; açılmazsa aşağıdaki Google Takvim bağlantılarını kullan.";
-    $("expOneTitle").textContent = isAndroid ? "Tek tek ekle (telefonun takvim uygulamasında açılır)" : "Google Takvim'e tek tek ekle";
+    $("expOneTitle").textContent = isAndroid ? "Nöbet listesi (dokunarak tek tek de ekleyebilirsin)" : "Google Takvim'e tek tek ekle";
     $("expOneBox").open = isAndroid;
-    $("expGoogle").innerHTML = events.map(e => {
-      const google = "https://calendar.google.com/calendar/render?action=TEMPLATE"
-        + "&text=" + encodeURIComponent(e.title)
-        + "&dates=" + e.date.replace(/-/g, "") + "/" + nextDay(e.date)
-        + "&details=" + encodeURIComponent("Nöbet Takvimi");
-      let href = google;
-      if (isAndroid) {
-        // Android: telefonun varsayılan takvim uygulamasında "yeni etkinlik" ekranını doldurulmuş aç;
-        // açılamazsa Google Takvim bağlantısına düş
-        const [yy, mm, dd] = e.date.split("-").map(Number);
-        const begin = Date.UTC(yy, mm - 1, dd), end = Date.UTC(yy, mm - 1, dd + 1);
-        href = "intent:#Intent;action=android.intent.action.INSERT;type=vnd.android.cursor.item/event;"
-          + "S.title=" + encodeURIComponent(e.title) + ";"
-          + "l.beginTime=" + begin + ";l.endTime=" + end + ";B.allDay=true;"
-          + "S.browser_fallback_url=" + encodeURIComponent(google) + ";end";
-      }
-      return `<li><a href="${href}"${isAndroid ? "" : ' target="_blank" rel="noopener"'}>${fmt(e.date)} – ${esc(e.kind)}</a></li>`;
-    }).join("");
-    $("expGoogle").onclick = ev => { const li = ev.target.closest("li"); if (li) li.classList.add("done"); };
+    const links = events.map(e => "https://calendar.google.com/calendar/render?action=TEMPLATE"
+      + "&text=" + encodeURIComponent(e.title)
+      + "&dates=" + e.date.replace(/-/g, "") + "/" + nextDay(e.date)
+      + "&details=" + encodeURIComponent("Nöbet Takvimi"));
+    $("expGoogle").innerHTML = events.map((e, i) =>
+      `<li data-i="${i}"><a href="${links[i]}" target="_blank" rel="noopener">${fmt(e.date)} – ${esc(e.kind)}</a></li>`).join("");
+    const items = () => [...$("expGoogle").querySelectorAll("li")];
+    const updateNext = () => {
+      const left = items().findIndex(li => !li.classList.contains("done"));
+      $("expNext").disabled = left < 0;
+      $("expNext").textContent = left < 0
+        ? `Hepsi eklendi ✓ (${events.length})`
+        : `Sıradaki nöbeti Google Takvim'e ekle (${left + 1}/${events.length}: ${fmt(events[left].date)})`;
+    };
+    $("expGoogle").onclick = ev => { const li = ev.target.closest("li"); if (li) { li.classList.add("done"); updateNext(); } };
+    $("expNext").onclick = () => {
+      const li = items().find(x => !x.classList.contains("done"));
+      if (!li) return;
+      window.open(links[+li.dataset.i], "_blank", "noopener");
+      li.classList.add("done");
+      updateNext();
+    };
+    updateNext();
     panel.hidden = false;
     panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
